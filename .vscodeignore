@@ -1,5 +1,6 @@
 **/.vscode/**
 **/.git/**
+**/.github/**
 **/node_modules/**
 **/src/**
 **/*.ts
