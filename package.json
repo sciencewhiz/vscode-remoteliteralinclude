@@ -3,8 +3,9 @@
   "displayName": "Sphinx Remote Literal Include",
   "description": "Preview Sphinx remoteliteralinclude directives in reStructuredText files.",
   "version": "0.1.0",
-  "publisher": "wpilibsuite",
+  "publisher": "sciencewhiz",
   "license": "BSD-3-Clause",
+  "repository": "https://github.com/sciencewhiz/vscode-remoteliteralinclude",
   "engines": {
     "vscode": "^1.95.0"
   },
@@ -37,7 +38,7 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
-    "package": "vsce package --allow-missing-repository",
+    "package": "vsce package",
     "watch": "tsc -watch -p ./"
   },
   "devDependencies": {
