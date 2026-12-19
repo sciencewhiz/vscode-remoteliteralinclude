@@ -170,7 +170,7 @@ async function fetchRemote(url: string, timeoutMs: number): Promise<Response> {
     return response;
   } catch (error) {
     if (controller.signal.aborted) {
-      throw new Error(`Request timed out after ${timeoutMs} ms.`);
+      throw new Error(`Request timed out after ${timeoutMs} ms.`, { cause: error });
     }
     throw error;
   } finally {
