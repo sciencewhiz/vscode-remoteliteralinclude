@@ -8,15 +8,23 @@ export class DiffContentProvider implements vscode.TextDocumentContentProvider, 
   static readonly scheme = 'sphinx-remote-literalinclude-diff';
 
   private readonly documents = new Map<string, string>();
+  private readonly pendingDeletions = new Map<string, ReturnType<typeof setTimeout>>();
   private nextId = 0;
-  private readonly closeListener: vscode.Disposable;
+  private readonly disposables: vscode.Disposable[];
 
   constructor() {
-    this.closeListener = vscode.workspace.onDidCloseTextDocument(document => {
-      if (document.uri.scheme === DiffContentProvider.scheme) {
-        this.documents.delete(document.uri.toString());
-      }
-    });
+    this.disposables = [
+      vscode.workspace.onDidCloseTextDocument(document => {
+        if (document.uri.scheme === DiffContentProvider.scheme) {
+          this.scheduleDeletion(document.uri.toString());
+        }
+      }),
+      vscode.workspace.onDidOpenTextDocument(document => {
+        if (document.uri.scheme === DiffContentProvider.scheme) {
+          this.cancelDeletion(document.uri.toString());
+        }
+      }),
+    ];
   }
 
   createDocument(content: string): vscode.Uri {
@@ -36,8 +44,38 @@ export class DiffContentProvider implements vscode.TextDocumentContentProvider, 
     return content;
   }
 
+  // Deletion is deferred because setTextDocumentLanguage fires
+  // onDidCloseTextDocument immediately followed by onDidOpenTextDocument
+  // for the same document; deleting on the close event would evict the
+  // content out from under a diff that is only changing language. A real
+  // close has no following open, so the timer fires and frees the content.
+  private scheduleDeletion(uriString: string): void {
+    if (this.pendingDeletions.has(uriString)) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.pendingDeletions.delete(uriString);
+      this.documents.delete(uriString);
+    }, 0);
+    this.pendingDeletions.set(uriString, timer);
+  }
+
+  private cancelDeletion(uriString: string): void {
+    const timer = this.pendingDeletions.get(uriString);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.pendingDeletions.delete(uriString);
+    }
+  }
+
   dispose(): void {
-    this.closeListener.dispose();
+    for (const disposable of this.disposables.splice(0)) {
+      disposable.dispose();
+    }
+    for (const timer of this.pendingDeletions.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingDeletions.clear();
     this.documents.clear();
   }
 }

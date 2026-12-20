@@ -71,22 +71,112 @@ export function chooseSphinxConf(candidates: readonly ConfPyCandidate[]): ConfPy
 }
 
 /**
- * Extracts a literal `exclude_patterns = [...]` list from `conf.py` text.
- * Assignments built from variables or calls yield no patterns.
+ * Scans a literal list/tuple starting at `openIndex` (a `[` or `(`),
+ * collecting its string literals. Brackets inside strings or comments do
+ * not affect nesting, and quoted text inside comments is not collected.
+ * Returns the literals and the index just past the closing bracket, or
+ * `undefined` if the list is unterminated/mismatched.
+ */
+function scanLiteralList(text: string, openIndex: number): { values: string[]; endIndex: number } | undefined {
+  const stack: string[] = [text[openIndex] === '[' ? ']' : ')'];
+  const values: string[] = [];
+  let index = openIndex + 1;
+  while (index < text.length) {
+    const char = text[index];
+    if (char === '#') {
+      const newline = text.indexOf('\n', index);
+      index = newline < 0 ? text.length : newline + 1;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      const triple = text.startsWith(char.repeat(3), index);
+      const quote = triple ? char.repeat(3) : char;
+      let value = '';
+      let closed = false;
+      index += quote.length;
+      while (index < text.length) {
+        if (text.startsWith(quote, index)) {
+          closed = true;
+          index += quote.length;
+          break;
+        }
+        const current = text[index];
+        if (current === '\\' && index + 1 < text.length) {
+          value += text[index + 1];
+          index += 2;
+          continue;
+        }
+        if (current === '\n' && !triple) {
+          break;
+        }
+        value += current;
+        index++;
+      }
+      if (closed) {
+        values.push(value);
+      }
+      continue;
+    }
+    if (char === '[' || char === '(') {
+      stack.push(char === '[' ? ']' : ')');
+      index++;
+      continue;
+    }
+    if (char === ']' || char === ')') {
+      if (stack.at(-1) !== char) {
+        return undefined;
+      }
+      stack.pop();
+      index++;
+      if (stack.length === 0) {
+        return { values, endIndex: index };
+      }
+      continue;
+    }
+    index++;
+  }
+  return undefined;
+}
+
+/**
+ * Extracts literal `exclude_patterns` lists from `conf.py` text, honouring
+ * `=` (replace) and `+=` (append) in order. Assignments built from
+ * variables or calls yield no patterns (and reset previous ones for `=`).
  */
 export function parseExcludePatterns(text: string): string[] {
-  const assignment = /exclude_patterns\s*=\s*[[(]([\s\S]*?)[\])]/.exec(text);
-  if (!assignment) {
-    return [];
-  }
-  const patterns: string[] = [];
-  for (const match of assignment[1].matchAll(/"([^"\n]*)"|'([^'\n]*)'/g)) {
-    patterns.push(match[1] ?? match[2]);
+  let patterns: string[] = [];
+  const assignments = /\bexclude_patterns\s*(\+?=)\s*/g;
+  let match: RegExpExecArray | null;
+  while ((match = assignments.exec(text)) !== null) {
+    const append = match[1] === '+=';
+    const start = assignments.lastIndex;
+    const opener = text[start];
+    if (opener !== '[' && opener !== '(') {
+      if (!append) {
+        patterns = [];
+      }
+      continue;
+    }
+    const parsed = scanLiteralList(text, start);
+    if (!parsed) {
+      if (!append) {
+        patterns = [];
+      }
+      continue;
+    }
+    patterns = append ? [...patterns, ...parsed.values] : parsed.values;
+    assignments.lastIndex = parsed.endIndex;
   }
   return patterns;
 }
 
+const globPatternCache = new Map<string, RegExp>();
+
 function globToRegExp(pattern: string): RegExp {
+  const cached = globPatternCache.get(pattern);
+  if (cached) {
+    return cached;
+  }
   let source = '^';
   let index = 0;
   while (index < pattern.length) {
@@ -106,20 +196,40 @@ function globToRegExp(pattern: string): RegExp {
       source += '[^/]';
       index++;
     } else if (char === '[') {
-      const close = pattern.indexOf(']', index + 1);
-      if (close > index + 1) {
-        source += pattern.slice(index, close + 1);
-        index = close + 1;
-      } else {
+      // Character class, with [!...] / [^...] negation (glob semantics,
+      // unlike a JS class where '!' is literal) and a literal ']' allowed
+      // as the first class character.
+      let contentStart = index + 1;
+      let negated = false;
+      if (pattern[contentStart] === '!' || pattern[contentStart] === '^') {
+        negated = true;
+        contentStart++;
+      }
+      let close = contentStart;
+      if (pattern[close] === ']') {
+        close++;
+      }
+      while (close < pattern.length && pattern[close] !== ']') {
+        close++;
+      }
+      if (close >= pattern.length || close === contentStart) {
         source += '\\[';
         index++;
+      } else {
+        source += `[${negated ? '^' : ''}${pattern.slice(contentStart, close)}]`;
+        index = close + 1;
       }
     } else {
       source += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       index++;
     }
   }
-  return new RegExp(`${source}$`);
+  const regex = new RegExp(`${source}$`);
+  if (globPatternCache.size > 512) {
+    globPatternCache.clear();
+  }
+  globPatternCache.set(pattern, regex);
+  return regex;
 }
 
 /**

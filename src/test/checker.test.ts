@@ -127,6 +127,33 @@ describe('classifyRli', () => {
     assert.equal(status.kind, 'error');
   });
 
+  it('is error (not outdated) when the selection is empty at both versions', async () => {
+    const responses = new Map<string, string | Error>([
+      [oldUrl, 'a\nb\nc'],
+      [latestUrl, 'x\ny\nz']
+    ]);
+    const { cache } = fakeCache(responses);
+    const missingPattern = await classifyRli(
+      include(oldUrl, { 'start-at': 'nope' }),
+      [source],
+      cache
+    );
+    assert.equal(missingPattern.kind, 'error');
+
+    const { cache: cache2 } = fakeCache(responses);
+    const outOfRange = await classifyRli(include(oldUrl, { lines: '99' }), [source], cache2);
+    assert.equal(outOfRange.kind, 'error');
+  });
+
+  it('is invalid when the selection is present at the old version but empty at the new one', async () => {
+    const { cache } = fakeCache(new Map<string, string | Error>([
+      [oldUrl, 'a\nb\nc'],
+      [latestUrl, 'a']
+    ]));
+    const status = await classifyRli(include(oldUrl, { lines: '2-3' }), [source], cache);
+    assert.equal(status.kind, 'invalid');
+  });
+
   it('is error when the selection spec is invalid', async () => {
     const { cache } = fakeCache(new Map<string, string | Error>([
       [oldUrl, 'a\nb'],

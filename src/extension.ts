@@ -113,6 +113,9 @@ export function activate(context: vscode.ExtensionContext): void {
   // Load inspector.json per folder so misconfiguration is logged up front;
   // preview works regardless of whether a config was found.
   void configService.preload();
+  // Documents restored/opened before activation never fire
+  // onDidOpenTextDocument, so sweep them for checkOnOpen explicitly.
+  void statusService.checkAlreadyOpenDocuments();
 }
 
 export function deactivate(): void {}

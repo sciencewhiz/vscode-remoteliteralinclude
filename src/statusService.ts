@@ -131,6 +131,8 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
   private readonly disposables: vscode.Disposable[] = [this.diagnostics, this.lensEmitter];
   private reportPanel: vscode.WebviewPanel | undefined;
   private readonly checkingOnOpen = new Set<string>();
+  /** URIs with a checkDocuments classification currently in flight. */
+  private readonly activeCheckUris = new Set<string>();
   private readonly diffHighlightType: vscode.TextEditorDecorationType;
   private readonly diffHighlights = new Map<string, vscode.Range[]>();
   private gitApiPromise: Promise<GitApi | undefined> | undefined;
@@ -484,6 +486,7 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
     const locatedByUri = new Map<string, LocatedRliStatus[]>();
     const skippedFolders = new Set<string>();
     const foldersWithConfig = new Set<string>();
+    const skippedActiveUris: string[] = [];
     let cancelled = false;
 
     for (let index = 0; index < uris.length; index++) {
@@ -492,58 +495,79 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
         break;
       }
       const uri = uris[index];
-      options.onProgress?.(
-        vscode.workspace.asRelativePath(uri, false),
-        uris.length ? Math.round(((index + 1) / uris.length) * 100) : 100
-      );
-
-      const folder = vscode.workspace.getWorkspaceFolder(uri);
-      if (!folder) {
+      const uriString = uri.toString();
+      // Another check (e.g. checkOnOpen, often triggered by this very
+      // loop's openTextDocument calls) is already classifying this file.
+      if (this.activeCheckUris.has(uriString)) {
+        skippedActiveUris.push(uriString);
         continue;
       }
-      const loaded = await this.configService.getForFolder(folder);
-      if (loaded.status !== 'loaded') {
-        if (!skippedFolders.has(folder.name)) {
-          skippedFolders.add(folder.name);
-          this.output.appendLine(
-            `Skipping checks in ${folder.uri.fsPath}: no valid inspector.json configuration.`
-          );
-        }
-        continue;
-      }
-      foldersWithConfig.add(folder.uri.toString());
-
-      const relativePath = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
-      if (isIgnoredFile(relativePath, loaded.config.ignoredFiles)) {
-        continue;
-      }
-
-      let document: vscode.TextDocument;
+      this.activeCheckUris.add(uriString);
       try {
-        document = await vscode.workspace.openTextDocument(uri);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.output.appendLine(`Could not open ${relativePath} to check remote includes: ${message}`);
-        continue;
-      }
+        options.onProgress?.(
+          vscode.workspace.asRelativePath(uri, false),
+          uris.length ? Math.round(((index + 1) / uris.length) * 100) : 100
+        );
 
-      const includes = findIncludes(document);
-      if (!includes.length) {
-        locatedByUri.set(uri.toString(), []);
-        continue;
+        const folder = vscode.workspace.getWorkspaceFolder(uri);
+        if (!folder) {
+          continue;
+        }
+        const loaded = await this.configService.getForFolder(folder);
+        if (loaded.status !== 'loaded') {
+          if (!skippedFolders.has(folder.name)) {
+            skippedFolders.add(folder.name);
+            this.output.appendLine(
+              `Skipping checks in ${folder.uri.fsPath}: no valid inspector.json configuration.`
+            );
+          }
+          continue;
+        }
+        foldersWithConfig.add(folder.uri.toString());
+
+        const relativePath = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
+        if (isIgnoredFile(relativePath, loaded.config.ignoredFiles)) {
+          continue;
+        }
+
+        let document: vscode.TextDocument;
+        try {
+          document = await vscode.workspace.openTextDocument(uri);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.output.appendLine(`Could not open ${relativePath} to check remote includes: ${message}`);
+          continue;
+        }
+
+        const includes = findIncludes(document);
+        if (!includes.length) {
+          locatedByUri.set(uriString, []);
+          continue;
+        }
+        const statuses = await classifyIncludes(includes, loaded.config, this.cache);
+        locatedByUri.set(
+          uriString,
+          includes.map((include, includeIndex) => ({
+            uri: uriString,
+            fileLabel: relativePath,
+            include,
+            status: statuses[includeIndex]
+          }))
+        );
+      } finally {
+        this.activeCheckUris.delete(uriString);
       }
-      const statuses = await classifyIncludes(includes, loaded.config, this.cache);
-      locatedByUri.set(
-        uri.toString(),
-        includes.map((include, includeIndex) => ({
-          uri: uri.toString(),
-          fileLabel: relativePath,
-          include,
-          status: statuses[includeIndex]
-        }))
-      );
     }
 
+    // Files skipped because another check was in flight keep their prior
+    // results across a replace-all; the in-flight check overwrites them
+    // with fresh entries when it lands.
+    const preservedActive = options.replaceAll
+      ? skippedActiveUris.flatMap(uriString => {
+        const entries = this.results.get(uriString);
+        return entries ? [[uriString, entries] as const] : [];
+      })
+      : [];
     if (options.replaceAll) {
       this.results.clear();
       this.diagnostics.clear();
@@ -551,6 +575,12 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
     for (const [uriString, entries] of locatedByUri) {
       this.results.set(uriString, entries);
       this.applyDiagnostics(uriString, entries);
+    }
+    for (const [uriString, entries] of preservedActive) {
+      if (!locatedByUri.has(uriString)) {
+        this.results.set(uriString, entries);
+        this.applyDiagnostics(uriString, entries);
+      }
     }
     this.lensEmitter.fire();
 
@@ -569,39 +599,45 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
     };
   }
 
-  private async saveAndCloseUnopenedCleanFiles(
+  /**
+   * Persists workspace-wide updates to files the user never opened, the
+   * way Inspector writes files to disk. State is re-checked at save time
+   * (not only snapshotted before the edit): a file the user opened while
+   * the update/recheck was in flight, or edited after our edit landed
+   * (its version no longer matches `expectedVersions`), is left alone in
+   * its editor. Files dirty before the edit are likewise left unsaved,
+   * and no editor is ever closed here.
+   */
+  private async saveUpdatedUnopenedFiles(
     uris: readonly vscode.Uri[],
-    initiallyOpenUris: ReadonlySet<string>,
-    initiallyDirtyUris: ReadonlySet<string>
+    initiallyDirtyUris: ReadonlySet<string>,
+    expectedVersions: ReadonlyMap<string, number>
   ): Promise<void> {
     for (const uri of uris) {
       const uriString = uri.toString();
-      if (initiallyOpenUris.has(uriString) || initiallyDirtyUris.has(uriString)) {
+      if (initiallyDirtyUris.has(uriString)) {
         continue;
       }
-
       const document = vscode.workspace.textDocuments.find(candidate =>
         candidate.uri.toString() === uriString
       );
-      if (!document) {
+      if (!document || document.version !== expectedVersions.get(uriString)) {
+        continue;
+      }
+      const isOpenInTab = vscode.window.tabGroups.all.some(group =>
+        group.tabs.some(tab => this.tabContainsUri(tab, uriString))
+      );
+      if (isOpenInTab) {
         continue;
       }
 
       try {
         if (!await document.save()) {
           this.output.appendLine(`Could not save updated remote include file ${document.uri.fsPath}.`);
-          continue;
-        }
-        for (const group of vscode.window.tabGroups.all) {
-          for (const tab of group.tabs) {
-            if (this.tabContainsUri(tab, uriString)) {
-              await vscode.window.tabGroups.close(tab);
-            }
-          }
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        this.output.appendLine(`Could not save and close updated remote include ${document.uri.fsPath}: ${message}`);
+        this.output.appendLine(`Could not save updated remote include ${document.uri.fsPath}: ${message}`);
       }
     }
   }
@@ -692,16 +728,6 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
         return;
       }
 
-      const initiallyOpenUris = new Set<string>();
-      for (const group of vscode.window.tabGroups.all) {
-        for (const tab of group.tabs) {
-          for (const uriString of plan.map(file => file.uri)) {
-            if (this.tabContainsUri(tab, uriString)) {
-              initiallyOpenUris.add(uriString);
-            }
-          }
-        }
-      }
       const initiallyDirtyUris = new Set(
         vscode.workspace.textDocuments
           .filter(document => document.isDirty)
@@ -759,7 +785,16 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
       }
 
       await this.checkDocuments(affectedUris);
-      await this.saveAndCloseUnopenedCleanFiles(affectedUris, initiallyOpenUris, initiallyDirtyUris);
+      const expectedVersions = new Map<string, number>();
+      for (const uri of affectedUris) {
+        const document = vscode.workspace.textDocuments.find(candidate =>
+          candidate.uri.toString() === uri.toString()
+        );
+        if (document) {
+          expectedVersions.set(uri.toString(), document.version);
+        }
+      }
+      await this.saveUpdatedUnopenedFiles(affectedUris, initiallyDirtyUris, expectedVersions);
       this.refreshReportPanel();
       const skippedMessage = skipped ? ` ${skipped} changed entry/entries were skipped.` : '';
       void vscode.window.showInformationMessage(
@@ -979,12 +1014,26 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
     }
   }
 
+  /**
+   * Checks documents that were already open when the extension activated.
+   * The onDidOpenTextDocument listener never fires for those, so without
+   * this sweep checkOnOpen would miss every restored document.
+   */
+  async checkAlreadyOpenDocuments(): Promise<void> {
+    await Promise.all(
+      vscode.workspace.textDocuments.map(document => this.checkOnOpen(document))
+    );
+  }
+
   private async checkOnOpen(document: vscode.TextDocument): Promise<void> {
     if (document.uri.scheme !== 'file'
       || (document.languageId !== 'restructuredtext' && document.languageId !== 'markdown')) {
       return;
     }
-    if (this.results.has(document.uri.toString()) || this.checkingOnOpen.has(document.uri.toString())) {
+    const uriString = document.uri.toString();
+    if (this.results.has(uriString)
+      || this.checkingOnOpen.has(uriString)
+      || this.activeCheckUris.has(uriString)) {
       return;
     }
     const enabled = vscode.workspace
@@ -993,7 +1042,7 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
     if (!enabled) {
       return;
     }
-    this.checkingOnOpen.add(document.uri.toString());
+    this.checkingOnOpen.add(uriString);
     try {
       await this.checkDocuments([document.uri]);
       this.refreshReportPanel();
@@ -1001,7 +1050,7 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
       const message = error instanceof Error ? error.message : String(error);
       this.output.appendLine(`Automatic remote include check failed for ${document.uri.fsPath}: ${message}`);
     } finally {
-      this.checkingOnOpen.delete(document.uri.toString());
+      this.checkingOnOpen.delete(uriString);
     }
   }
 
@@ -1019,25 +1068,32 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
     document?: vscode.TextDocument
   ): void {
     if (preserveInvalid) {
+      const currentIncludes = document ? findIncludes(document) : undefined;
+      const usedLines = new Set<number>();
       const preserved = (this.results.get(uri.toString()) ?? [])
         .filter(entry => entry.status.kind === 'invalid' || entry.status.kind === 'up-to-date')
-        .map(entry => {
-          if (!document) {
-            return entry;
+        .flatMap(entry => {
+          if (!currentIncludes) {
+            return [entry];
           }
-          const currentInclude = findIncludes(document).find(include =>
-            include.url === entry.include.url
+          // One-to-one remap by identical URL + options. An entry whose
+          // directive was itself edited has no match and is dropped rather
+          // than kept with a stale line/range (it needs a recheck).
+          const currentInclude = currentIncludes.find(include =>
+            !usedLines.has(include.line)
+            && include.url === entry.include.url
             && [...include.options].every(([key, value]) => entry.include.options.get(key) === value)
             && include.options.size === entry.include.options.size
           );
           if (!currentInclude) {
-            return entry;
+            return [];
           }
+          usedLines.add(currentInclude.line);
           const status = entry.status;
           if (!('match' in status)) {
-            return entry;
+            return [entry];
           }
-          return {
+          return [{
             ...entry,
             include: currentInclude,
             status: {
@@ -1048,7 +1104,7 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
                 endChar: currentInclude.urlStartChar + status.match.versionEndInUrl
               }
             }
-          };
+          }];
         });
       if (preserved.length) {
         this.results.set(uri.toString(), preserved);

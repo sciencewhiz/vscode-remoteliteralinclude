@@ -84,6 +84,25 @@ describe('parseExcludePatterns', () => {
     assert.deepEqual(parseExcludePatterns('exclude_patterns = BASE_PATTERNS + ["x"]\n'), []);
     assert.deepEqual(parseExcludePatterns('extensions = []\n'), []);
   });
+
+  it('accumulates += appends onto the literal assignment', () => {
+    assert.deepEqual(
+      parseExcludePatterns('exclude_patterns = ["_build"]\nexclude_patterns += ["dist", "drafts"]\n'),
+      ['_build', 'dist', 'drafts']
+    );
+    assert.deepEqual(parseExcludePatterns('exclude_patterns += ["_build"]\n'), ['_build']);
+  });
+
+  it('is not truncated by brackets or quotes inside comments and strings', () => {
+    assert.deepEqual(
+      parseExcludePatterns('exclude_patterns = ["a]b.rst", "c.rst"]\n'),
+      ['a]b.rst', 'c.rst']
+    );
+    assert.deepEqual(
+      parseExcludePatterns('exclude_patterns = [\n  # "commented/out.rst"\n  "real.rst", # trailing ] bracket\n]\n'),
+      ['real.rst']
+    );
+  });
 });
 
 describe('matchExcludePattern', () => {
@@ -98,6 +117,13 @@ describe('matchExcludePattern', () => {
     assert.equal(matchExcludePattern('docs/beta/sub/page.rst', 'docs/beta/*'), true);
     assert.equal(matchExcludePattern('docs/beta/sub/page.rst', 'docs/beta'), true);
     assert.equal(matchExcludePattern('a/b/_build/page.rst', '_build'), true);
+  });
+
+  it('supports [!...] character-class negation', () => {
+    assert.equal(matchExcludePattern('b.rst', '[!a].rst'), true);
+    assert.equal(matchExcludePattern('a.rst', '[!a].rst'), false);
+    assert.equal(matchExcludePattern('!.rst', '[!a].rst'), true);
+    assert.equal(matchExcludePattern('b.rst', '[a-c].rst'), true);
   });
 
   it('supports ** and ?', () => {

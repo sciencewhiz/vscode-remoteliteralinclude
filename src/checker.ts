@@ -33,6 +33,12 @@ export type RliStatus =
   | { kind: 'unmatched'; include: RemoteInclude }
   | { kind: 'error'; include: RemoteInclude; message: string };
 
+const SELECTION_OPTIONS: readonly string[] = ['lines', 'start-at', 'start-after', 'end-at', 'end-before'];
+
+function hasSelectionOptions(options: Map<string, string | undefined>): boolean {
+  return SELECTION_OPTIONS.some(option => options.has(option));
+}
+
 function versionRangeFor(include: RemoteInclude, match: SourceMatch): VersionRange {
   return {
     line: include.line,
@@ -74,6 +80,16 @@ export async function classifyRli(
     const newSource = await cache.get(latestUrl);
     const oldLines = selectLines(oldSource, include.options);
     const newLines = selectLines(newSource, include.options);
+    if (oldLines.length === 0 && newLines.length === 0 && hasSelectionOptions(include.options)) {
+      // Equal-but-empty selections (e.g. a :start-at: pattern missing at both
+      // versions, or :lines: beyond both files) must not read as "outdated":
+      // the selection itself is broken, so there is nothing safe to bump to.
+      return {
+        kind: 'error',
+        include,
+        message: 'The selected lines are empty at both the current and latest versions.'
+      };
+    }
     const oldSourceLines = splitSourceLines(oldSource);
     const newSourceLines = splitSourceLines(newSource);
     if (selectedText(oldLines) === selectedText(newLines)) {

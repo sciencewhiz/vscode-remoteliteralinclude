@@ -120,14 +120,23 @@ export class InspectorConfigService implements vscode.Disposable {
 
       let discoveredPaths: string[] = [];
       if (!setting.trim() && !canonicalExists) {
-        // No explicit exclude pattern: respect the user's files.exclude,
-        // then drop well-known non-project directories ourselves.
-        const found = await vscode.workspace.findFiles('**/inspector.json', undefined, 50);
+        // Scope the search to this folder (a global search would leak other
+        // folders' configs, and its relative-path filter breaks across
+        // drives on Windows). Respect the user's files.exclude, then drop
+        // well-known non-project directories ourselves.
+        const found = await vscode.workspace.findFiles(
+          new vscode.RelativePattern(folderUri, '**/inspector.json'),
+          undefined,
+          50
+        );
         discoveredPaths = found
           .map(uri => uri.fsPath)
           .filter(fsPath => {
             const relative = path.relative(folderUri.fsPath, fsPath).replace(/\\/g, '/');
-            return !relative.startsWith('../') && !isInExcludedDirectory(relative);
+            return !path.isAbsolute(relative)
+              && relative !== '..'
+              && !relative.startsWith('../')
+              && !isInExcludedDirectory(relative);
           });
       }
 
