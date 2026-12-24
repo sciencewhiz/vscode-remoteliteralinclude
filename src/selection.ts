@@ -47,14 +47,15 @@ export function selectLines(
     });
   }
 
-  const dedent = parseOptionalInteger(options.get('dedent'));
-  if (dedent !== undefined) {
+  if (options.has('dedent')) {
+    const dedent = parseOptionalInteger(options.get('dedent'));
     const nonEmptyIndentations = lines
       .filter(line => line.text.trim())
       .map(line => line.text.match(/^ */)?.[0].length ?? 0);
-    const indentation = dedent > 0
-      ? dedent
-      : (nonEmptyIndentations.length > 0 ? Math.min(...nonEmptyIndentations) : 0);
+    // Sphinx: a bare :dedent: strips the common leading indentation;
+    // an explicit integer strips exactly that many characters (0 = no-op).
+    const indentation = dedent
+      ?? (nonEmptyIndentations.length > 0 ? Math.min(...nonEmptyIndentations) : 0);
     if (indentation > 0) {
       lines = lines.map(line => ({ ...line, text: line.text.slice(indentation) }));
     }

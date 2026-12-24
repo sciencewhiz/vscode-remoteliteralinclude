@@ -72,4 +72,20 @@ describe('selectLines', () => {
   it('returns empty when a start pattern is missing', () => {
     assert.deepEqual(selectLines(source, new Map([['start-at', 'missing']])), []);
   });
+
+  it('applies bare :dedent: as auto-dedent and :dedent: 0 as no-op', () => {
+    const indented = '    a\n    b';
+    assert.deepEqual(
+      selectLines(indented, new Map([['dedent', '']])).map(line => line.text),
+      ['a', 'b']
+    );
+    assert.deepEqual(
+      selectLines(indented, new Map([['dedent', '0']])).map(line => line.text),
+      ['    a', '    b']
+    );
+    assert.deepEqual(
+      selectLines(indented, new Map([['dedent', '2']])).map(line => line.text),
+      ['  a', '  b']
+    );
+  });
 });

@@ -139,16 +139,68 @@ function scanLiteralList(text: string, openIndex: number): { values: string[]; e
 }
 
 /**
+ * Replaces Python comments and string literal contents with spaces while
+ * preserving offsets and newlines, so syntax scans only see real code.
+ */
+function maskCommentsAndStrings(text: string): string {
+  const masked = text.split('');
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index];
+    if (char === '#') {
+      const newline = text.indexOf('\n', index);
+      const end = newline < 0 ? text.length : newline;
+      for (let position = index; position < end; position++) {
+        masked[position] = ' ';
+      }
+      index = end;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      const triple = text.startsWith(char.repeat(3), index);
+      const quote = triple ? char.repeat(3) : char;
+      let cursor = index + quote.length;
+      while (cursor < text.length) {
+        if (text.startsWith(quote, cursor)) {
+          cursor += quote.length;
+          break;
+        }
+        if (text[cursor] === '\\' && cursor + 1 < text.length) {
+          cursor += 2;
+          continue;
+        }
+        if (!triple && text[cursor] === '\n') {
+          break;
+        }
+        cursor++;
+      }
+      for (let position = index; position < cursor; position++) {
+        if (masked[position] !== '\n') {
+          masked[position] = ' ';
+        }
+      }
+      index = cursor;
+      continue;
+    }
+    index++;
+  }
+  return masked.join('');
+}
+
+/**
  * Extracts literal `exclude_patterns` lists from `conf.py` text, honouring
  * `=` (replace) and `+=` (append) in order. Assignments built from
  * variables or calls yield no patterns (and reset previous ones for `=`).
+ * Occurrences in comments or string literals are ignored.
  */
 export function parseExcludePatterns(text: string): string[] {
   let patterns: string[] = [];
-  const assignments = /\bexclude_patterns\s*(\+?=)\s*/g;
+  const code = maskCommentsAndStrings(text);
+  const assignments = /^[ \t]*exclude_patterns[ \t]*(\+?=)[ \t]*/gm;
   let match: RegExpExecArray | null;
-  while ((match = assignments.exec(text)) !== null) {
+  while ((match = assignments.exec(code)) !== null) {
     const append = match[1] === '+=';
+    // Offsets in `code` match `text` exactly (only characters were masked).
     const start = assignments.lastIndex;
     const opener = text[start];
     if (opener !== '[' && opener !== '(') {
@@ -224,7 +276,14 @@ function globToRegExp(pattern: string): RegExp {
       index++;
     }
   }
-  const regex = new RegExp(`${source}$`);
+  let regex: RegExp;
+  try {
+    regex = new RegExp(`${source}$`);
+  } catch {
+    // A malformed character class (e.g. "[z-a]") must not abort a whole
+    // workspace check; fall back to matching the pattern literally.
+    regex = new RegExp(`^${pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+  }
   if (globPatternCache.size > 512) {
     globPatternCache.clear();
   }

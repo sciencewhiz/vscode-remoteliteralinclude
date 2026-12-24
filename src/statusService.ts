@@ -301,6 +301,7 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
       vscode.workspace.getConfiguration('sphinxRemoteLiteralInclude').get<number>('requestTimeout', 15000);
 
     let summary: CheckSummary | undefined;
+    let checkedFileCount = 0;
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
@@ -309,6 +310,7 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
       },
       async (progress, token) => {
         const uris = await this.collectCheckFiles();
+        checkedFileCount = uris.length;
         let lastPercent = 0;
         summary = await this.checkDocuments(uris, {
           token,
@@ -329,6 +331,12 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
       void vscode.window.showErrorMessage(
         'No valid inspector.json configuration found; remote includes were not checked. ' +
         'See the Sphinx Remote Literal Include output channel.'
+      );
+      return;
+    }
+    if (checkedFileCount === 0) {
+      void vscode.window.showInformationMessage(
+        'No reStructuredText or Markdown files were found to check in the configured source directories.'
       );
       return;
     }
@@ -489,6 +497,20 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
     const skippedActiveUris: string[] = [];
     let cancelled = false;
 
+    // Record config validity per folder even when no files are scanned, so
+    // an empty result isn't misreported as a missing inspector.json.
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+      const loaded = await this.configService.getForFolder(folder);
+      if (loaded.status !== 'loaded') {
+        skippedFolders.add(folder.name);
+        this.output.appendLine(
+          `Skipping checks in ${folder.uri.fsPath}: no valid inspector.json configuration.`
+        );
+      } else {
+        foldersWithConfig.add(folder.uri.toString());
+      }
+    }
+
     for (let index = 0; index < uris.length; index++) {
       if (options.token?.isCancellationRequested) {
         cancelled = true;
@@ -515,15 +537,8 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
         }
         const loaded = await this.configService.getForFolder(folder);
         if (loaded.status !== 'loaded') {
-          if (!skippedFolders.has(folder.name)) {
-            skippedFolders.add(folder.name);
-            this.output.appendLine(
-              `Skipping checks in ${folder.uri.fsPath}: no valid inspector.json configuration.`
-            );
-          }
           continue;
         }
-        foldersWithConfig.add(folder.uri.toString());
 
         const relativePath = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
         if (isIgnoredFile(relativePath, loaded.config.ignoredFiles)) {
@@ -557,6 +572,9 @@ export class StatusService implements vscode.Disposable, vscode.CodeLensProvider
       } finally {
         this.activeCheckUris.delete(uriString);
       }
+    }
+    if (uris.length === 0) {
+      options.onProgress?.('', 100);
     }
 
     // Files skipped because another check was in flight keep their prior

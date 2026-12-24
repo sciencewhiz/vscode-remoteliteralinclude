@@ -103,6 +103,22 @@ describe('parseExcludePatterns', () => {
       ['real.rst']
     );
   });
+
+  it('ignores assignments in comments and string literals', () => {
+    assert.deepEqual(parseExcludePatterns('# exclude_patterns = ["commented.rst"]\n'), []);
+    assert.deepEqual(
+      parseExcludePatterns('exclude_patterns = ["_build"]\n# exclude_patterns += ["important.rst"]\n'),
+      ['_build']
+    );
+    assert.deepEqual(
+      parseExcludePatterns('note = "exclude_patterns = [\'quoted.rst\']"\n'),
+      []
+    );
+    assert.deepEqual(
+      parseExcludePatterns('doc = """\nexclude_patterns = ["docstring.rst"]\n"""\nexclude_patterns = ["real.rst"]\n'),
+      ['real.rst']
+    );
+  });
 });
 
 describe('matchExcludePattern', () => {
@@ -131,6 +147,11 @@ describe('matchExcludePattern', () => {
     assert.equal(matchExcludePattern('file.rst', '**/file.rst'), true);
     assert.equal(matchExcludePattern('docs/page1.rst', 'docs/page?.rst'), true);
     assert.equal(matchExcludePattern('docs/page12.rst', 'docs/page?.rst'), false);
+  });
+
+  it('falls back to a literal match for malformed character classes', () => {
+    assert.equal(matchExcludePattern('a.rst', '[z-a].rst'), false);
+    assert.equal(matchExcludePattern('[z-a].rst', '[z-a].rst'), true);
   });
 });
 
