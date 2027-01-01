@@ -2,7 +2,7 @@
   "name": "sphinx-remote-literalinclude",
   "displayName": "Sphinx Remote Literal Include",
   "description": "Preview Sphinx remoteliteralinclude directives in reStructuredText files.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "sciencewhiz",
   "license": "BSD-3-Clause",
   "repository": "https://github.com/sciencewhiz/vscode-remoteliteralinclude",
@@ -13,7 +13,9 @@
     "Other"
   ],
   "activationEvents": [
-    "onLanguage:restructuredtext"
+    "onLanguage:restructuredtext",
+    "onLanguage:markdown",
+    "workspaceContains:**/inspector.json"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -21,8 +23,48 @@
       {
         "command": "sphinxRemoteLiteralInclude.preview",
         "title": "Sphinx Remote Literal Include: Preview Remote Include"
+      },
+      {
+        "command": "sphinxRemoteLiteralInclude.check",
+        "title": "Sphinx Remote Literal Include: Check Remote Includes"
+      },
+      {
+        "command": "sphinxRemoteLiteralInclude.updateRli",
+        "title": "Sphinx Remote Literal Include: Update Remote Include"
+      },
+      {
+        "command": "sphinxRemoteLiteralInclude.updateAllOutdated",
+        "title": "Sphinx Remote Literal Include: Update All Outdated"
+      },
+      {
+        "command": "sphinxRemoteLiteralInclude.showRliDiff",
+        "title": "Sphinx Remote Literal Include: View Remote Include Diff"
+      },
+      {
+        "command": "sphinxRemoteLiteralInclude.showRliRemoteDiff",
+        "title": "Sphinx Remote Literal Include: View Remote Include Diff"
+      },
+      {
+        "command": "sphinxRemoteLiteralInclude.addIgnoredFile",
+        "title": "Sphinx Remote Literal Include: Add Current File to Inspector Ignore List"
       }
     ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "sphinxRemoteLiteralInclude.updateRli",
+          "when": "never"
+        },
+        {
+          "command": "sphinxRemoteLiteralInclude.showRliDiff",
+          "when": "never"
+        },
+        {
+          "command": "sphinxRemoteLiteralInclude.showRliRemoteDiff",
+          "when": "never"
+        }
+      ]
+    },
     "configuration": {
       "title": "Sphinx Remote Literal Include",
       "properties": {
@@ -31,6 +73,31 @@
           "default": 15000,
           "minimum": 1000,
           "description": "Timeout in milliseconds for fetching a remote include."
+        },
+        "sphinxRemoteLiteralInclude.inspectorConfigPath": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Path to inspector.json (absolute, ${workspaceFolder}-prefixed, or relative to the workspace folder). Empty auto-discovers .github/workflows/inspector.json in the workspace folder."
+        },
+        "sphinxRemoteLiteralInclude.checkOnOpen": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Automatically check remote includes when a reStructuredText or Markdown document is opened. This uses inspector.json and may fetch remote files."
+        },
+        "sphinxRemoteLiteralInclude.sourcePath": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Sphinx source directory to scan for workspace checks (absolute, ${workspaceFolder}-prefixed, or relative to the workspace folder). Empty auto-detects the directory containing source/conf.py."
+        },
+        "sphinxRemoteLiteralInclude.excludes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "resource",
+          "description": "Additional glob patterns, relative to the source directory, for files to skip during workspace checks. Applied on top of conf.py exclude_patterns and inspector.json ignoredFiles."
         }
       }
     }
@@ -39,6 +106,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "lint": "eslint .",
+    "test": "npm run compile && node --test \"out/test/*.test.js\"",
     "package": "vsce package",
     "watch": "tsc -watch -p ./"
   },

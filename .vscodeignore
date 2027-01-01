@@ -3,6 +3,8 @@
 **/.github/**
 **/node_modules/**
 **/src/**
+**/out/test/**
+PLAN.md
 **/*.ts
 **/tsconfig.json
 **/package-lock.json
